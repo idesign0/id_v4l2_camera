@@ -18,6 +18,29 @@
 #include <sys/ioctl.h>
 #include <sys/mman.h>
 
+#ifdef __APPLE__
+// macOS has no V4L2: no linux/videodev2.h, no /dev/video*, no VIDIOC ioctls. v4l2_compat supplies
+// the UAPI subset this file uses and the v4l2c_* entry points below, which implement the camera
+// syscalls over libuvc -- USB Video Class is the protocol Linux's uvcvideo driver speaks to these
+// cameras, so the mapping is direct. Each entry point passes any path or descriptor it does not own
+// to the real syscall.
+// These are routed through macros at the call sites rather than by defining open/ioctl/... globally:
+// such a macro rewrites every identifier of that name in the translation unit, and this very file
+// defines V4l2CameraDevice::open(), which would be renamed along with the syscall.
+#include <v4l2_compat/syscall_shim.h>
+#define V4L2CAM_OPEN   v4l2c_open
+#define V4L2CAM_CLOSE  v4l2c_close
+#define V4L2CAM_IOCTL  v4l2c_ioctl
+#define V4L2CAM_MMAP   v4l2c_mmap
+#define V4L2CAM_MUNMAP v4l2c_munmap
+#else
+#define V4L2CAM_OPEN   ::open
+#define V4L2CAM_CLOSE  ::close
+#define V4L2CAM_IOCTL  ioctl
+#define V4L2CAM_MMAP   mmap
+#define V4L2CAM_MUNMAP munmap
+#endif
+
 #include <algorithm>
 #include <cstring>
 #include <ctime>
@@ -39,7 +62,7 @@ V4l2CameraDevice::V4l2CameraDevice(std::string device) : device_{std::move(devic
 
 bool V4l2CameraDevice::open()
 {
-  fd_ = ::open(device_.c_str(), O_RDWR);
+  fd_ = V4L2CAM_OPEN(device_.c_str(), O_RDWR);
 
   if (fd_ < 0) {
     auto msg = std::ostringstream{};
@@ -49,7 +72,7 @@ bool V4l2CameraDevice::open()
   }
 
   // List capabilities
-  if (-1 == ioctl(fd_, VIDIOC_QUERYCAP, &capabilities_)) {
+  if (-1 == V4L2CAM_IOCTL(fd_, VIDIOC_QUERYCAP, &capabilities_)) {
     RCLCPP_ERROR(
       rclcpp::get_logger("v4l2_camera"), "Failed to query capabilities: %s (%s)", strerror(errno),
       std::to_string(errno).c_str());
@@ -73,7 +96,7 @@ bool V4l2CameraDevice::open()
   // Get current data (pixel) format
   auto formatReq = v4l2_format{};
   formatReq.type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
-  if (-1 == ioctl(fd_, VIDIOC_G_FMT, &formatReq)) {
+  if (-1 == V4L2CAM_IOCTL(fd_, VIDIOC_G_FMT, &formatReq)) {
     RCLCPP_ERROR(
       rclcpp::get_logger("v4l2_camera"), "Failed getting current pixel format: %s (%s)",
       strerror(errno), std::to_string(errno).c_str());
@@ -124,7 +147,7 @@ bool V4l2CameraDevice::start()
     buf.memory = V4L2_MEMORY_MMAP;
     buf.index = buffer.index;
 
-    if (-1 == ioctl(fd_, VIDIOC_QBUF, &buf)) {
+    if (-1 == V4L2CAM_IOCTL(fd_, VIDIOC_QBUF, &buf)) {
       RCLCPP_ERROR(
         rclcpp::get_logger("v4l2_camera"), "Buffer failure on capture start: %s (%s)",
         strerror(errno), std::to_string(errno).c_str());
@@ -134,7 +157,7 @@ bool V4l2CameraDevice::start()
 
   // Start stream
   unsigned type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
-  if (-1 == ioctl(fd_, VIDIOC_STREAMON, &type)) {
+  if (-1 == V4L2CAM_IOCTL(fd_, VIDIOC_STREAMON, &type)) {
     RCLCPP_ERROR(
       rclcpp::get_logger("v4l2_camera"), "Failed stream start: %s (%s)", strerror(errno),
       std::to_string(errno).c_str());
@@ -148,14 +171,14 @@ bool V4l2CameraDevice::stop()
   RCLCPP_INFO(rclcpp::get_logger("v4l2_camera"), "Stopping camera");
   // Stop stream
   unsigned type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
-  if (-1 == ioctl(fd_, VIDIOC_STREAMOFF, &type)) {
+  if (-1 == V4L2CAM_IOCTL(fd_, VIDIOC_STREAMOFF, &type)) {
     RCLCPP_ERROR(rclcpp::get_logger("v4l2_camera"), "Failed stream stop");
     return false;
   }
 
   // De-initialize buffers
   for (auto const & buffer : buffers_) {
-    munmap(buffer.start, buffer.length);
+    V4L2CAM_MUNMAP(buffer.start, buffer.length);
   }
 
   buffers_.clear();
@@ -166,7 +189,7 @@ bool V4l2CameraDevice::stop()
   req.count = 0;
   req.type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
   req.memory = V4L2_MEMORY_MMAP;
-  if (-1 == ioctl(fd_, VIDIOC_REQBUFS, &req)) {
+  if (-1 == V4L2CAM_IOCTL(fd_, VIDIOC_REQBUFS, &req)) {
     RCLCPP_ERROR(
       rclcpp::get_logger("v4l2_camera"), "Failed freeing buffers: %s (%s)", strerror(errno),
       std::to_string(errno).c_str());
@@ -193,7 +216,7 @@ std::optional<v4l2_camera::V4l2CaptureResult> V4l2CameraDevice::capture()
   buf.memory = V4L2_MEMORY_MMAP;
 
   // Dequeue buffer with new image
-  if (-1 == ioctl(fd_, VIDIOC_DQBUF, &buf)) {
+  if (-1 == V4L2CAM_IOCTL(fd_, VIDIOC_DQBUF, &buf)) {
     RCLCPP_ERROR(
       rclcpp::get_logger("v4l2_camera"), "Error dequeueing buffer: %s (%s)", strerror(errno),
       std::to_string(errno).c_str());
@@ -217,7 +240,7 @@ std::optional<v4l2_camera::V4l2CaptureResult> V4l2CameraDevice::capture()
   result.buffer_timestamp = buf.timestamp;
 
   // Requeue buffer to be reused for new captures
-  if (-1 == ioctl(fd_, VIDIOC_QBUF, &buf)) {
+  if (-1 == V4L2CAM_IOCTL(fd_, VIDIOC_QBUF, &buf)) {
     RCLCPP_ERROR(
       rclcpp::get_logger("v4l2_camera"), "Error re-queueing buffer: %s (%s)", strerror(errno),
       std::to_string(errno).c_str());
@@ -247,7 +270,7 @@ int32_t V4l2CameraDevice::getControlValue(uint32_t id) const
 {
   auto ctrl = v4l2_control{};
   ctrl.id = id;
-  if (-1 == ioctl(fd_, VIDIOC_G_CTRL, &ctrl)) {
+  if (-1 == V4L2CAM_IOCTL(fd_, VIDIOC_G_CTRL, &ctrl)) {
     RCLCPP_ERROR(
       rclcpp::get_logger("v4l2_camera"),
       "Failed getting value for control %s: %s (%s); returning 0!", std::to_string(id).c_str(),
@@ -266,7 +289,7 @@ bool V4l2CameraDevice::setControlValue(uint32_t id, int32_t value)
   auto control = std::find_if(
     controls_.begin(), controls_.end(), [id](Control const & c) { return c.id == id; });
 
-  if (-1 == ioctl(fd_, VIDIOC_S_CTRL, &ctrl)) {
+  if (-1 == V4L2CAM_IOCTL(fd_, VIDIOC_S_CTRL, &ctrl)) {
     RCLCPP_ERROR(
       rclcpp::get_logger("v4l2_camera"), "Failed setting value for control %s to %s: %s (%s)",
       control->name.c_str(), std::to_string(value).c_str(), strerror(errno),
@@ -295,7 +318,7 @@ bool V4l2CameraDevice::requestDataFormat(const PixelFormat & format)
     FourCC::toString(format.pixelFormat).c_str());
 
   // Perform request
-  if (-1 == ioctl(fd_, VIDIOC_S_FMT, &formatReq)) {
+  if (-1 == V4L2CAM_IOCTL(fd_, VIDIOC_S_FMT, &formatReq)) {
     RCLCPP_ERROR(
       rclcpp::get_logger("v4l2_camera"), "Failed requesting pixel format: %s (%s)", strerror(errno),
       std::to_string(errno).c_str());
@@ -314,7 +337,7 @@ void V4l2CameraDevice::listImageFormats()
   struct v4l2_fmtdesc fmtDesc;
   fmtDesc.index = 0;
   fmtDesc.type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
-  while (ioctl(fd_, VIDIOC_ENUM_FMT, &fmtDesc) == 0) {
+  while (V4L2CAM_IOCTL(fd_, VIDIOC_ENUM_FMT, &fmtDesc) == 0) {
     image_formats_.emplace_back(fmtDesc);
     fmtDesc.index++;
   }
@@ -329,7 +352,7 @@ void V4l2CameraDevice::listImageSizes()
     frmSizeEnum.index = 0;
     frmSizeEnum.pixel_format = f.pixelFormat;
 
-    if (-1 == ioctl(fd_, VIDIOC_ENUM_FRAMESIZES, &frmSizeEnum)) {
+    if (-1 == V4L2CAM_IOCTL(fd_, VIDIOC_ENUM_FRAMESIZES, &frmSizeEnum)) {
       RCLCPP_ERROR_STREAM(
         rclcpp::get_logger("v4l2_camera"),
         "Failed listing frame size " << strerror(errno) << " (" << errno << ")");
@@ -362,7 +385,7 @@ V4l2CameraDevice::ImageSizesDescription V4l2CameraDevice::listDiscreteImageSizes
   do {
     sizes.emplace_back(std::make_pair(frm_size_enum.discrete.width, frm_size_enum.discrete.height));
     frm_size_enum.index++;
-  } while (ioctl(fd_, VIDIOC_ENUM_FRAMESIZES, &frm_size_enum) == 0);
+  } while (V4L2CAM_IOCTL(fd_, VIDIOC_ENUM_FRAMESIZES, &frm_size_enum) == 0);
 
   return std::make_pair(ImageSizeType::DISCRETE, std::move(sizes));
 }
@@ -395,7 +418,7 @@ v4l2_camera::Control V4l2CameraDevice::queryControl(uint32_t id, bool silent)
   auto queryctrl = v4l2_queryctrl{};
   queryctrl.id = id;
 
-  if (ioctl(fd_, VIDIOC_QUERYCTRL, &queryctrl) != 0) {
+  if (V4L2CAM_IOCTL(fd_, VIDIOC_QUERYCTRL, &queryctrl) != 0) {
     if (!silent) {
       RCLCPP_ERROR_STREAM(
         rclcpp::get_logger("v4l2_camera"),
@@ -413,7 +436,7 @@ v4l2_camera::Control V4l2CameraDevice::queryControl(uint32_t id, bool silent)
     // Query all enum values
     for (auto i = queryctrl.minimum; i <= queryctrl.maximum; i++) {
       querymenu.index = i;
-      if (ioctl(fd_, VIDIOC_QUERYMENU, &querymenu) == 0) {
+      if (V4L2CAM_IOCTL(fd_, VIDIOC_QUERYMENU, &querymenu) == 0) {
         menuItems[i] = (const char *)querymenu.name;
       }
     }
@@ -465,7 +488,7 @@ bool V4l2CameraDevice::initMemoryMapping()
   req.count = 4;
   req.type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
   req.memory = V4L2_MEMORY_MMAP;
-  if (-1 == ioctl(fd_, VIDIOC_REQBUFS, &req)) {
+  if (-1 == V4L2CAM_IOCTL(fd_, VIDIOC_REQBUFS, &req)) {
     RCLCPP_ERROR(
       rclcpp::get_logger("v4l2_camera"), "Failed to request buffers: %s (%s)", strerror(errno),
       std::to_string(errno).c_str());
@@ -487,7 +510,7 @@ bool V4l2CameraDevice::initMemoryMapping()
     buf.memory = V4L2_MEMORY_MMAP;
     buf.index = i;
 
-    if (-1 == ioctl(fd_, VIDIOC_QUERYBUF, &buf)) {
+    if (-1 == V4L2CAM_IOCTL(fd_, VIDIOC_QUERYBUF, &buf)) {
       RCLCPP_ERROR(
         rclcpp::get_logger("v4l2_camera"), "Failed to query buffer: %s (%s)", strerror(errno),
         std::to_string(errno).c_str());
@@ -496,7 +519,7 @@ bool V4l2CameraDevice::initMemoryMapping()
 
     buffers_[i].index = buf.index;
     buffers_[i].length = buf.length;
-    buffers_[i].start = static_cast<unsigned char *>(mmap(
+    buffers_[i].start = static_cast<unsigned char *>(V4L2CAM_MMAP(
       NULL /* start anywhere */, buf.length, PROT_READ | PROT_WRITE /* required */,
       MAP_SHARED /* recommended */, fd_, buf.m.offset));
 
