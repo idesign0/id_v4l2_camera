@@ -16,6 +16,7 @@
 
 #include <cv_bridge/cv_bridge.h>
 
+#include <cinttypes>  // for PRId64
 #include <algorithm>
 #include <memory>
 #include <string>
@@ -204,7 +205,9 @@ bool V4L2Camera::handleParameter(rclcpp::Parameter const & param)
       case rclcpp::ParameterType::PARAMETER_INTEGER:
         if (camera_->getControlValue(control.id) == param.as_int()) {
           RCLCPP_DEBUG(
-            get_logger(), "Parameter %s already set at requested value: %ld",
+            // PRId64 and not %ld: as_int() returns int64_t, which is long on LP64 Linux but
+            // long long on macOS, so a hardcoded %ld is wrong on one of the two.
+            get_logger(), "Parameter %s already set at requested value: %" PRId64,
             control.name.c_str(), param.as_int());
           return true;
         }

@@ -18,6 +18,14 @@ endif()
 
 # find dependencies
 find_package(ament_cmake REQUIRED)
+
+# On macOS there is no V4L2 -- no linux/videodev2.h, no /dev/video*, no VIDIOC ioctls -- so the UAPI
+# subset this package uses and the syscalls it makes against it come from v4l2_compat, which
+# implements them over libuvc. Linked onto the target below rather than declared in package.xml,
+# because a package.xml dependency is unconditional and that package exists only where V4L2 does not.
+if(APPLE)
+  find_package(v4l2_compat REQUIRED)
+endif()
 find_package(ament_cmake_ros REQUIRED)
 find_package(rclcpp REQUIRED)
 find_package(rclcpp_components REQUIRED)
@@ -41,6 +49,12 @@ ament_target_dependencies(v4l2_camera
   "camera_info_manager"
   "cv_bridge"
   "image_transport")
+
+# PUBLIC so anything compiling against this library also gets v4l2_compat's include path, which is
+# where linux/videodev2.h comes from on this platform.
+if(APPLE)
+  target_link_libraries(v4l2_camera v4l2_compat::v4l2_compat)
+endif()
 
 # Causes the visibility macros to use dllexport rather than dllimport,
 # which is appropriate when building the dll but not consuming it.
