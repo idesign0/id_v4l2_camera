@@ -201,7 +201,11 @@ private:
     std::function<void(rclcpp::Parameter)> callback)
   {
     post_set_parameter_callback_handle_ = parameters_interface->add_post_set_parameters_callback(
-      [this, callback = std::move(callback)](
+      // `this` is captured and never used in the body, which Apple clang reports as
+      // -Wunused-lambda-capture; this package builds with -Werror, so it is an error there and
+      // merely absent on GCC. Dropping it is the fix rather than silencing the warning: the lambda
+      // only needs the callback it already captures by value.
+      [callback = std::move(callback)](
         std::vector<rclcpp::Parameter> const & parameters) {
         for (auto const & parameter : parameters) {
           callback(parameter);
