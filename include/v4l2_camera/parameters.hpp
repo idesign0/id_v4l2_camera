@@ -180,7 +180,10 @@ private:
   {
     parameter_event_sub_ = rclcpp::AsyncParametersClient::on_parameter_event(
       topics_interface,
-      [this, callback = std::move(callback)](
+      // `this` is captured and never used, which Apple clang reports as -Wunused-lambda-capture;
+      // this package builds with -Werror, so it is an error there and absent on GCC. The lambda
+      // only needs the callback it already captures by value.
+      [callback = std::move(callback)](
         rcl_interfaces::msg::ParameterEvent::ConstSharedPtr event) {
         if (event->node !=
         topics_interface_->get_node_base_interface()->get_fully_qualified_name())
@@ -201,7 +204,10 @@ private:
     std::function<void(rclcpp::Parameter)> callback)
   {
     post_set_parameter_callback_handle_ = parameters_interface->add_post_set_parameters_callback(
-      [this, callback = std::move(callback)](
+      // `this` is captured and never used, which Apple clang reports as -Wunused-lambda-capture;
+      // this package builds with -Werror, so it is an error there and absent on GCC. The lambda
+      // only needs the callback it already captures by value.
+      [callback = std::move(callback)](
         std::vector<rclcpp::Parameter> const & parameters) {
         for (auto const & parameter : parameters) {
           callback(parameter);
